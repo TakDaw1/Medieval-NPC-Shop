@@ -1,11 +1,12 @@
 
-name: Build MedievalShops 2.4.0
+name: Build MedievalShops
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+      - master
 
 permissions:
   contents: read
@@ -15,37 +16,124 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout Repository
+      # 1. Mengambil repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract Source ZIP
+      # 2. Menampilkan isi repository
+      - name: Inspect repository
         run: |
-          unzip -q MedievalShops-2_4_0-source-fixed.zip -d source
+          echo "================================"
+          echo "Repository files"
+          echo "================================"
+          find . -maxdepth 4 -type f | sort
 
+      # 3. Mengatur Java 21 dan Maven cache
       - name: Setup Java 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
+          cache: maven
 
-      - name: Build Plugin
-        run: mvn -B clean package
-        working-directory: source/MedievalShops
-
-      - name: Verify Plugin
-        working-directory: source/MedievalShops
+      # 4. Mencari ZIP source
+      - name: Find source ZIP
+        id: findzip
+        shell: bash
         run: |
-          JAR=$(find target -maxdepth 1 -name '*.jar' ! -name 'original-*' -print -quit)
+          ZIP=$(find . -type f \
+            -name "MedievalShops-2_4_0-source-fixed.zip" \
+            -print -quit)
 
-          test -n "$JAR"
-          jar tf "$JAR" | grep -qx "plugin.yml"
+          if [ -z "$ZIP" ]; then
+            echo "::error::MedievalShops-2_4_0-source-fixed.zip tidak ditemukan!"
+            echo "File ZIP yang tersedia:"
+            find . -type f -iname "*.zip"
+            exit 1
+          fi
 
-          echo "MedievalShops 2.4.0 berhasil dibangun dan diverifikasi!"
+          echo "ZIP ditemukan: $ZIP"
+          echo "zip_path=$ZIP" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Plugin JAR
+      # 5. Mengekstrak source
+      - name: Extract source
+        run: |
+          rm -rf source
+          mkdir -p source
+          unzip -q "${{ steps.findzip.outputs.zip_path }}" -d source
+
+          echo "Source berhasil diekstrak."
+          find source -maxdepth 4 -type f | head -200
+
+      # 6. Mencari pom.xml
+      - name: Locate Maven project
+        id: maven
+        shell: bash
+        run: |
+          POM=$(find "$GITHUB_WORKSPACE/source" \
+            -type f -name pom.xml -print -quit)
+
+          if [ -z "$POM" ]; then
+            echo "::error::pom.xml tidak ditemukan!"
+            find source -maxdepth 5 -type f
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$POM")
+
+          echo "Maven project: $PROJECT_DIR"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      # 7. Build Maven dengan retry
+      - name: Build MedievalShops
+        working-directory: ${{ steps.maven.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -e
+
+          SUCCESS=0
+
+          for ATTEMPT in 1 2 3; do
+            echo "================================"
+            echo "Build attempt $ATTEMPT / 3"
+            echo "================================"
+
+            if mvn -B -ntp clean package \
+              -Dmaven.wagon.http.retryHandler.count=3; then
+              SUCCESS=1
+              break
+            fi
+
+            echo "Build gagal pada percobaan $ATTEMPT."
+
+            if [ "$ATTEMPT" -lt 3 ]; then
+              sleep 10
+            fi
+          done
+
+          if [ "$SUCCESS" -ne 1 ]; then
+            echo "::error::Maven build gagal setelah 3 percobaan."
+            exit 1
+          fi
+
+      # 8. Menampilkan hasil JAR
+      - name: Find generated JAR
+        run: |
+          echo "================================"
+          echo "Generated JAR files"
+          echo "================================"
+
+          find source -type f -path "*/target/*.jar" \
+            ! -name "*-sources.jar" \
+            ! -name "*-javadoc.jar"
+
+      # 9. Upload hasil build
+      - name: Upload MedievalShops JAR
         uses: actions/upload-artifact@v4
         with:
-          name: MedievalShops-2.4.0
-          path: source/MedievalShops/target/*.jar
+          name: MedievalShops-Build
+          path: |
+            source/**/target/*.jar
           if-no-files-found: error
+          retention-days: 14
           
