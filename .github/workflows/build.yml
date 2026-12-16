@@ -16,59 +16,117 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Setup Java
       - name: Setup Java 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Find source ZIP
-        id: findzip
+      # 3. Detect source ZIP automatically
+      - name: Detect source ZIP
+        id: detect
         shell: bash
         run: |
-          ZIP=$(find . -type f \
-            -name "MedievalShops-2_5_0-source.zip" \
-            -print -quit)
+          set -e
 
-          if [ -z "$ZIP" ]; then
-            echo "::error::Source ZIP tidak ditemukan!"
-            find . -type f -iname "*.zip"
+          echo "Searching source ZIP files..."
+
+          mapfile -t ZIPS < <(
+            find . -type f -iname "*.zip" \
+              ! -path "./.git/*" \
+              ! -path "./output/*" \
+              ! -iname "*-build.zip" \
+              ! -iname "*-artifact.zip" \
+              | sort
+          )
+
+          if [ "${#ZIPS[@]}" -eq 0 ]; then
+            echo "::error::Tidak ditemukan file ZIP!"
             exit 1
           fi
 
-          echo "ZIP ditemukan: $ZIP"
-          echo "zip_path=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "ZIP ditemukan:"
+          printf '%s\n' "${ZIPS[@]}"
 
+          # Prefer MedievalShops source ZIP.
+          SELECTED=""
+
+          for ZIP in "${ZIPS[@]}"; do
+            NAME=$(basename "$ZIP" | tr '[:upper:]' '[:lower:]')
+
+            if [[ "$NAME" == *medievalshops* ]] &&
+               [[ "$NAME" != *-build* ]] &&
+               [[ "$NAME" != *-artifact* ]]; then
+              SELECTED="$ZIP"
+              break
+            fi
+          done
+
+          if [ -z "$SELECTED" ]; then
+            echo "::error::Tidak ditemukan ZIP dengan nama MedievalShops."
+            echo "Pastikan nama ZIP mengandung MedievalShops."
+            exit 1
+          fi
+
+          echo "Selected ZIP: $SELECTED"
+          echo "zip_path=$SELECTED" >> "$GITHUB_OUTPUT"
+
+      # 4. Extract source
       - name: Extract source
         run: |
+          set -e
+
           rm -rf source
           mkdir -p source
-          unzip -q "${{ steps.findzip.outputs.zip_path }}" -d source
 
-          echo "Isi source:"
-          find source -maxdepth 5 -type f | sort
+          unzip -q "${{ steps.detect.outputs.zip_path }}" -d source
 
+          echo "Source extracted successfully."
+
+      # 5. Find Maven project
       - name: Locate Maven project
         id: maven
         shell: bash
         run: |
-          POM=$(find "$GITHUB_WORKSPACE/source" \
-            -type f -name pom.xml -print -quit)
+          set -e
 
-          if [ -z "$POM" ]; then
+          mapfile -t POMS < <(
+            find "$GITHUB_WORKSPACE/source" \
+              -type f -name pom.xml
+          )
+
+          if [ "${#POMS[@]}" -eq 0 ]; then
             echo "::error::pom.xml tidak ditemukan!"
-            find source -type f
+            find source -maxdepth 6 -type f
             exit 1
+          fi
+
+          # Prefer pom.xml inside MedievalShops directory.
+          POM=""
+
+          for FILE in "${POMS[@]}"; do
+            if [[ "$FILE" == *"/MedievalShops/pom.xml" ]]; then
+              POM="$FILE"
+              break
+            fi
+          done
+
+          # Otherwise use the first pom.xml found.
+          if [ -z "$POM" ]; then
+            POM="${POMS[0]}"
           fi
 
           PROJECT_DIR=$(dirname "$POM")
 
-          echo "Project directory: $PROJECT_DIR"
+          echo "Selected Maven project: $PROJECT_DIR"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
+      # 6. Build Maven
       - name: Build MedievalShops
         working-directory: ${{ steps.maven.outputs.project_dir }}
         shell: bash
@@ -76,7 +134,9 @@ jobs:
           set -e
 
           for ATTEMPT in 1 2 3; do
-            echo "Build attempt $ATTEMPT / 3"
+            echo "================================"
+            echo "BUILD ATTEMPT $ATTEMPT / 3"
+            echo "================================"
 
             if mvn -B -ntp clean package; then
               echo "BUILD SUCCESS!"
@@ -84,15 +144,20 @@ jobs:
             fi
 
             if [ "$ATTEMPT" -lt 3 ]; then
+              echo "Build failed. Retrying..."
               sleep 10
             fi
           done
 
-          echo "::error::Build gagal setelah 3 percobaan."
+          echo "::error::Maven build failed."
           exit 1
 
-      - name: Collect JAR
+      # 7. Collect JAR files
+      - name: Collect generated JAR
+        shell: bash
         run: |
+          set -e
+
           mkdir -p output
 
           find source -type f \
@@ -101,9 +166,16 @@ jobs:
             ! -name "*-javadoc.jar" \
             -exec cp {} output/ \;
 
-          ls -lh output
+          if ! find output -maxdepth 1 -name "*.jar" | grep -q .; then
+            echo "::error::Tidak ada JAR hasil build!"
+            exit 1
+          fi
 
-      - name: Upload artifact
+          echo "Generated JAR:"
+          ls -lh output/
+
+      # 8. Upload build artifact
+      - name: Upload MedievalShops
         uses: actions/upload-artifact@v4
         with:
           name: MedievalShops-Build
