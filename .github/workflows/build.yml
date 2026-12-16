@@ -16,27 +16,20 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Mengambil repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Menampilkan isi repository
       - name: Inspect repository
         run: |
-          echo "================================"
-          echo "Repository files"
-          echo "================================"
-          find . -maxdepth 4 -type f | sort
+          echo "Repository files:"
+          find . -maxdepth 5 -type f | sort
 
-      # 3. Mengatur Java 21 dan Maven cache
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
 
-      # 4. Mencari ZIP source
       - name: Find source ZIP
         id: findzip
         shell: bash
@@ -46,8 +39,7 @@ jobs:
             -print -quit)
 
           if [ -z "$ZIP" ]; then
-            echo "::error::MedievalShops-2_4_0-source-fixed.zip tidak ditemukan!"
-            echo "File ZIP yang tersedia:"
+            echo "::error::Source ZIP tidak ditemukan!"
             find . -type f -iname "*.zip"
             exit 1
           fi
@@ -55,17 +47,15 @@ jobs:
           echo "ZIP ditemukan: $ZIP"
           echo "zip_path=$ZIP" >> "$GITHUB_OUTPUT"
 
-      # 5. Mengekstrak source
       - name: Extract source
         run: |
           rm -rf source
           mkdir -p source
           unzip -q "${{ steps.findzip.outputs.zip_path }}" -d source
 
-          echo "Source berhasil diekstrak."
-          find source -maxdepth 4 -type f | head -200
+          echo "Isi source:"
+          find source -maxdepth 5 -type f | sort
 
-      # 6. Mencari pom.xml
       - name: Locate Maven project
         id: maven
         shell: bash
@@ -74,66 +64,57 @@ jobs:
             -type f -name pom.xml -print -quit)
 
           if [ -z "$POM" ]; then
-            echo "::error::pom.xml tidak ditemukan!"
-            find source -maxdepth 5 -type f
+            echo "::error::pom.xml tidak ditemukan dalam source ZIP!"
+            find source -type f
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$POM")
 
-          echo "Maven project: $PROJECT_DIR"
+          echo "Project directory: $PROJECT_DIR"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
-      # 7. Build Maven dengan retry
       - name: Build MedievalShops
         working-directory: ${{ steps.maven.outputs.project_dir }}
         shell: bash
         run: |
           set -e
 
-          SUCCESS=0
-
           for ATTEMPT in 1 2 3; do
-            echo "================================"
             echo "Build attempt $ATTEMPT / 3"
-            echo "================================"
 
-            if mvn -B -ntp clean package \
-              -Dmaven.wagon.http.retryHandler.count=3; then
-              SUCCESS=1
-              break
+            if mvn -B -ntp clean package; then
+              echo "BUILD SUCCESS!"
+              exit 0
             fi
 
-            echo "Build gagal pada percobaan $ATTEMPT."
-
             if [ "$ATTEMPT" -lt 3 ]; then
+              echo "Build gagal, mencoba ulang..."
               sleep 10
             fi
           done
 
-          if [ "$SUCCESS" -ne 1 ]; then
-            echo "::error::Maven build gagal setelah 3 percobaan."
-            exit 1
-          fi
+          echo "::error::Build gagal setelah 3 percobaan."
+          exit 1
 
-      # 8. Menampilkan hasil JAR
-      - name: Find generated JAR
+      - name: Collect JAR
         run: |
-          echo "================================"
-          echo "Generated JAR files"
-          echo "================================"
+          mkdir -p output
 
-          find source -type f -path "*/target/*.jar" \
+          find source -type f \
+            -path "*/target/*.jar" \
             ! -name "*-sources.jar" \
-            ! -name "*-javadoc.jar"
+            ! -name "*-javadoc.jar" \
+            -exec cp {} output/ \;
 
-      # 9. Upload hasil build
-      - name: Upload MedievalShops JAR
+          echo "Hasil build:"
+          ls -lh output
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: MedievalShops-Build
-          path: |
-            source/**/target/*.jar
+          path: output/*.jar
           if-no-files-found: error
           retention-days: 14
           
